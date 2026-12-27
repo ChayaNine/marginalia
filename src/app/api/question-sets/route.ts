@@ -1,8 +1,9 @@
-// GET  /api/question-sets — list sets with progress counts
+// GET  /api/question-sets — the user's sets with progress counts
 // POST /api/question-sets — create a set from CSV text
 // Body: { name: string, csv: string, column?: number | string, hasHeader?: boolean }
 
 import { z } from "zod";
+import { requireUser } from "@/lib/auth/current";
 import { prisma } from "@/lib/db";
 import { extractQuestions, parseCsv } from "@/lib/csv";
 import { questionSetInclude, toQuestionSetDTO, toQuestionSetSummaryDTO } from "@/lib/dto";
@@ -10,6 +11,7 @@ import { ValidationError } from "@/lib/errors";
 import { json, parseJsonBody, withErrorHandling } from "@/lib/http";
 import { MAX_QUESTIONS_PER_SET } from "@/lib/limits";
 import { MAX_QUESTION_CHARS } from "@/lib/rag/answer";
+import { assertQuestionSetAllowance } from "@/lib/usage";
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +22,10 @@ const bodySchema = z.object({
   hasHeader: z.boolean().optional(),
 });
 
-export const GET = withErrorHandling(async () => {
+export const GET = withErrorHandling(async (request) => {
+  const user = await requireUser(request);
   const rows = await prisma.questionSet.findMany({
+    where: { userId: user.id },
     orderBy: { createdAt: "desc" },
     include: { questions: { select: { answer: { select: { status: true } } } } },
   });
@@ -29,6 +33,7 @@ export const GET = withErrorHandling(async () => {
 });
 
 export const POST = withErrorHandling(async (request) => {
+  const user = await requireUser(request);
   const body = await parseJsonBody(request, bodySchema);
 
   const { rows } = parseCsv(body.csv);
@@ -44,6 +49,7 @@ export const POST = withErrorHandling(async (request) => {
       `Too many questions (${questions.length}); the limit is ${MAX_QUESTIONS_PER_SET} per set.`,
     );
   }
+  await assertQuestionSetAllowance(user, questions.length);
   const tooLong = questions.findIndex((q) => q.length > MAX_QUESTION_CHARS);
   if (tooLong !== -1) {
     throw new ValidationError(
@@ -53,6 +59,7 @@ export const POST = withErrorHandling(async (request) => {
 
   const created = await prisma.questionSet.create({
     data: {
+      userId: user.id,
       name: body.name,
       questions: { create: questions.map((text, index) => ({ index, text })) },
     },

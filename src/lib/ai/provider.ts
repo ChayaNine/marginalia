@@ -45,6 +45,8 @@ export type RawCitation = {
   quote: string;
 };
 
+export type TokenUsage = { inputTokens: number; outputTokens: number };
+
 export type GenerationResult = {
   answer: string;
   citations: RawCitation[];
@@ -53,7 +55,25 @@ export type GenerationResult = {
   insufficient: boolean;
   /** Identifier of the model that produced this, stored with the Answer. */
   model: string;
+  /** Tokens used, when the provider reports them (for usage accounting). */
+  usage?: TokenUsage;
 };
+
+export type ChatTurn = { role: "user" | "assistant"; content: string };
+
+export type ChatRequest = {
+  question: string;
+  /** The question rewritten to stand alone (what retrieval searched for). */
+  standaloneQuestion?: string;
+  /** Earlier turns of the conversation, oldest first (context only). */
+  history: ChatTurn[];
+  sources: PromptSource[];
+  mode: GenerationMode;
+};
+
+/** A streamed chat answer: Markdown text with [n] citation markers, then usage. */
+export type ChatEvent =
+  { type: "text"; text: string } | { type: "usage"; usage: TokenUsage; model: string };
 
 export interface AIProvider {
   readonly name: ProviderName;
@@ -70,4 +90,20 @@ export interface AIProvider {
 
   /** Produces a grounded answer for a question given numbered sources. */
   generate(request: GenerationRequest): Promise<GenerationResult>;
+
+  /** Streams a grounded chat answer (Markdown with [n] markers). Honours `signal`. */
+  chat(request: ChatRequest, options?: { signal?: AbortSignal }): AsyncIterable<ChatEvent>;
+
+  /** Rewrites a follow-up ("and for admins?") into a standalone search question. */
+  condenseQuestion(
+    history: ChatTurn[],
+    question: string,
+  ): Promise<{ query: string; usage?: TokenUsage }>;
+
+  /** Up to three short questions the sources could answer next. */
+  suggestFollowUps(input: {
+    question: string;
+    answer: string;
+    sources: PromptSource[];
+  }): Promise<{ questions: string[]; usage?: TokenUsage }>;
 }

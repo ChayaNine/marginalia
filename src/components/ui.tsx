@@ -337,3 +337,12 @@ export function CheckLabel({ children, className }: { children: ReactNode; class
     </span>
   );
 }
+
+/** A centred page column inside the signed-in app. */
+export function AppPage({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <main className={cn("mx-auto w-full max-w-6xl flex-1 px-4 pt-8 pb-20 sm:px-6", className)}>
+      {children}
+    </main>
+  );
+}

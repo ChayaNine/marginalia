@@ -293,30 +293,55 @@ removes the loser, so an override always wins.
 
 ---
 
+### v3: accounts, plans, chat — modelled on how comparable apps work
+
+Before building, I looked at how established document-chat tools run their product: NotebookLM gives each account private notebooks with a daily chat-query allowance and inline citations; ChatPDF lets you start without an account but needs one for saved history and multi-document chat, and meters questions and documents per day with a paid plan above; Humata prices by pages and puts highlighted citations at the centre. Margidoc follows the same shape: guest demo → free account with a daily allowance → Pro through Stripe, with private data per account and citations you can open.
+
+**Sessions, not JWTs.** A random 256-bit token in an `httpOnly`, `SameSite=Lax`, `Secure` (in production) cookie; the database stores only its SHA-256. Revoking a session is a row delete, "sign out everywhere else" is one query, and a stolen database doesn't contain usable tokens. Passwords are hashed with Node's built-in scrypt (no native dependency), compared in constant time, and a sign-in for an unknown email still runs one scrypt so timing doesn't reveal which emails exist. The session is rotated whenever privileges change (guest → member, sign-in).
+
+**Tenant isolation is enforced in the queries, and tested.** Every query for a user's data filters by `userId` — including the retriever, so another account's passages can never reach the model even if their document id is sent explicitly. Another account's ids return 404 (not 403), so ids can't be probed. `tests/isolation.test.ts` tries every route as a second user.
+
+**CSRF:** cookies are `SameSite=Lax`, and the middleware also rejects state-changing API requests whose `Origin` is another site. The Stripe webhook is exempt and verified by its signature instead.
+
+**Guests are real (temporary) accounts.** "Try the demo" creates a user with `isGuest` and a seeded sample workspace; signing up from there turns that same row into a member, so nothing they did is lost. Guests older than 7 days are deleted (cascading) when new guests are created — no cron needed.
+
+**Upgrading an existing install loses nothing.** Documents and question sets that existed before accounts have no owner; they stay private until a server administrator explicitly assigns them to the verified owner using the offline legacy recovery command.
+
+**Metering: one table, one rule.** Every AI action writes a `UsageEvent` with units, model, input/output tokens and an estimated cost from a price table (overridable with `MODEL_PRICES_JSON`). The daily allowance is a `SUM(units)` since UTC midnight — no counters to reset or drift. Uploads are recorded with `units: 0` (embedding cost, but they don't use answers), and a chat question that finds nothing in the library never reaches the model, so it doesn't count. Quotas are checked before work starts; a questionnaire batch that runs out midway stops cleanly and reports why instead of marking the remaining questions failed.
+
+**Billing: the webhook is the only source of truth.** Checkout's success URL can be typed by anyone, so it only shows a message; the plan changes when a signature-verified Stripe event arrives. Each event id is recorded so retries apply once. `past_due` keeps Pro while Stripe retries the card; `unpaid`, `canceled` and deletion drop to Free. Without Stripe keys, development servers switch plans instantly (so the whole flow can be tried locally and in tests) and production servers hide upgrades.
+
+**Streaming chat with citations.** Strict JSON output (used for questionnaire drafts, where every quote is verified) can't stream. Chat answers are Markdown with `[n]` markers instead, and after the stream ends each marker is matched to the sentence of its passage that best covers the claim before it. The quote is therefore always real source text, and `verified` says whether it actually supports the claim. Server-sent events over a plain `fetch` (not `EventSource`, which can't POST), `X-Accel-Buffering: no` for Nginx, and the request's abort signal stops generation when the user presses Stop — what was written is saved and marked as stopped.
+
+**Follow-ups are rewritten before searching.** "And who performs them?" retrieves nothing useful on its own. With a model, a small call rewrites it into a standalone question from the last turns (falling back to the heuristic if that call fails); offline, the previous question's words are appended when the message looks like a follow-up. Overview requests ("summarize this document") are left alone. The model still sees recent turns for tone and reference, but the system prompt requires every fact to come from the current sources.
+
+**Markdown is parsed, not injected.** Answers are rendered from a small parser into React elements — no `dangerouslySetInnerHTML`, links limited to http(s) and opened with `rel="noopener noreferrer nofollow"` — so text from a model or a document can't inject markup. Half-written syntax mid-stream simply shows as text until it closes.
+
+**One page, client-side navigation between chats.** The chat page renders once on the server with the history, documents and usage; switching chats fetches JSON and updates the URL with `history.pushState`, so streaming state and panels survive and the browser's back button works.
+
 ## 2. What I would do next, in order
 
-1. **A bigger evaluation set** with real documents of several kinds (papers,
-   contracts, manuals, slide decks). `npm run eval` exists and drove every
-   change in version 2; it needs more questions to catch regressions with
-   confidence, and an LLM-graded answer score next to the phrase match.
-2. **Job queue for ingestion and batch drafting** (durable, parallel, rate-limited).
-3. **OCR fallback** for scanned PDFs (Tesseract, or a vision model), and
-   figure/table understanding with a vision model.
-4. **Authentication and multi-tenancy** — currently single-user by design.
-5. **Streaming answers** for the Ask page (SSE) so long answers appear as they
-   are generated.
-6. **Token-accurate sizing** (`js-tiktoken`) and a context budget: cap total
-   source tokens instead of a fixed top-8.
-7. **A cross-encoder re-ranker** over the fused top-30 when a real model is
-   configured.
-8. **Persistent keyword index** (SQLite FTS5) and **pgvector / sqlite-vec** when
-   the chunk count justifies them.
-9. **Conversation memory** on the Ask page (follow-up questions).
-10. **Observability:** request ids in the error envelope, structured logs,
-    timing histograms for embed/retrieve/generate (the timings are already
-    measured and returned by `/api/ask`).
-11. **Optimistic UI** in the review workbench.
-12. **Semantic citation check** (embed quote vs. claim) alongside the string match.
+Done in v3: authentication and multi-tenancy, streaming answers, conversation
+memory with follow-up rewriting, usage metering and billing. Next:
+
+1. **Password reset and email verification** — needs a mail provider (Resend,
+   Postmark, SES); the token table and flow are the same shape as sessions.
+2. **Postgres + pgvector** when there is more than one server or a few hundred
+   thousand chunks: the schema is portable, the brute-force scan and the
+   in-memory rate limiter are the parts that change (rate limits move to the
+   database or Redis).
+3. **A bigger evaluation set** with real documents of several kinds, an
+   LLM-graded answer score next to the phrase match, and a chat eval for
+   follow-ups (does the rewritten question retrieve the right passage?).
+4. **Job queue for ingestion and batch drafting** (durable, parallel, rate-limited).
+5. **OCR fallback** for scanned PDFs, and figure/table understanding with a vision model.
+6. **Teams**: shared workspaces with roles, the step from "per user" to "per organisation"
+   that a B2B questionnaire product needs.
+7. **Token-accurate sizing** (`js-tiktoken`) and a context budget instead of a fixed top-8.
+8. **A cross-encoder re-ranker** over the fused top-30 when a real model is configured.
+9. **Observability:** request ids in the error envelope, structured logs, timing
+   histograms, and alerts on webhook failures.
+10. **Semantic citation check** (embed quote vs. claim) alongside the word-overlap check.
 
 ---
 

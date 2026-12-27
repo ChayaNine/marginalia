@@ -186,7 +186,7 @@ export function UploadForm({ maxUploadMb }: { maxUploadMb: number }) {
                   See its overview
                 </Link>
                 <Link
-                  href={`/ask?doc=${success.documentId}`}
+                  href={`/chat?doc=${success.documentId}`}
                   className="underline underline-offset-2"
                 >
                   Ask about it

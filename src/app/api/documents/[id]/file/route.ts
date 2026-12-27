@@ -2,6 +2,7 @@
 // Citations link here with "#page=N", which browsers' PDF viewers honour, so a
 // reader lands on the cited page.
 
+import { requireUser } from "@/lib/auth/current";
 import { prisma } from "@/lib/db";
 import { NotFoundError } from "@/lib/errors";
 import { withErrorHandling, type RouteContext } from "@/lib/http";
@@ -10,10 +11,11 @@ export const dynamic = "force-dynamic";
 
 type Context = RouteContext<{ id: string }>;
 
-export const GET = withErrorHandling<Context>(async (_request, { params }) => {
+export const GET = withErrorHandling<Context>(async (request, { params }) => {
+  const user = await requireUser(request);
   const { id } = await params;
-  const document = await prisma.document.findUnique({
-    where: { id },
+  const document = await prisma.document.findFirst({
+    where: { id, userId: user.id },
     select: { filename: true, mimeType: true, file: { select: { data: true } } },
   });
   if (!document || !document.file) throw new NotFoundError("Original file");

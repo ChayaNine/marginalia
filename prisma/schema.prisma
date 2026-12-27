@@ -1,4 +1,7 @@
-// Marginalia data model.
+// Margidoc data model.
+//
+// Accounts: a User owns Documents, QuestionSets and Conversations; Sessions are
+// login cookies (stored as hashes); UsageEvents are the metering behind plans.
 //
 // Documents are split into Chunks; each Chunk stores its embedding vector as raw
 // Float32 bytes. QuestionSets hold Questions; each Question gets at most one Answer
@@ -18,13 +21,104 @@ datasource db {
   provider = "sqlite"
 }
 
+model User {
+  id                   String         @id @default(cuid())
+  email                String?        @unique // null for guest (demo) accounts
+  name                 String
+  passwordHash         String? // scrypt; null for guests
+  isGuest              Boolean        @default(false)
+  plan                 String         @default("FREE") // FREE | PRO (guests get GUEST limits)
+  stripeCustomerId     String?        @unique
+  stripeSubscriptionId String?
+  subscriptionStatus   String? // Stripe status: active, trialing, past_due, canceled…
+  currentPeriodEnd     DateTime?
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+  sessions             Session[]
+  documents            Document[]
+  questionSets         QuestionSet[]
+  conversations        Conversation[]
+  usageEvents          UsageEvent[]
+}
+
+/// A login. The cookie holds a random token; only its SHA-256 is stored, so a
+/// leaked database cannot be replayed as cookies.
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent  String?
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// One metered action (an answer, a draft, an upload) with the tokens it used.
+model UsageEvent {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind         String // chat | ask | draft | upload | assist
+  units        Int      @default(1) // counts against the daily AI allowance (0 = free)
+  model        String?
+  inputTokens  Int      @default(0)
+  outputTokens Int      @default(0)
+  costUsd      Float    @default(0) // estimate from src/lib/pricing.ts
+  createdAt    DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+/// Stripe webhook deliveries already handled (Stripe retries; handling must be idempotent).
+model ProcessedStripeEvent {
+  id        String   @id // Stripe event id
+  type      String
+  createdAt DateTime @default(now())
+}
+
+model Conversation {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String
+  documentIds String? // JSON array: the chat's sources; null = all documents
+  messages    Message[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId, updatedAt])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String // user | assistant
+  content        String
+  mode           String? // answer | overview (assistant only)
+  model          String?
+  citations      String? // JSON: ChatCitation[]
+  sources        String? // JSON: ChatSource[]
+  followUps      String? // JSON: string[]
+  feedback       Int? // 1 = helpful, -1 = not helpful
+  stopped        Boolean      @default(false) // the person stopped it mid-answer
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
 model Document {
   id              String        @id @default(cuid())
+  userId          String? // null only for rows created before accounts existed
+  user            User?         @relation(fields: [userId], references: [id], onDelete: Cascade)
   title           String
   filename        String
   mimeType        String
   sizeBytes       Int
-  sha256          String        @unique
+  sha256          String
   status          String // PROCESSING | READY | FAILED
   error           String?
   charCount       Int           @default(0)
@@ -36,6 +130,9 @@ model Document {
   file            DocumentFile?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
+
+  @@unique([userId, sha256])
+  @@index([userId, createdAt])
 }
 
 /// The original upload, kept so a citation can open the PDF at the cited page and
@@ -66,10 +163,14 @@ model Chunk {
 
 model QuestionSet {
   id        String     @id @default(cuid())
+  userId    String?
+  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
   name      String
   questions Question[]
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
+
+  @@index([userId, createdAt])
 }
 
 model Question {

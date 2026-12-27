@@ -17,14 +17,29 @@
 
 import OpenAI, { APIConnectionError, APIError } from "openai";
 import { z } from "zod";
-import type { AIProvider, GenerationRequest, GenerationResult } from "./provider";
+import type {
+  AIProvider,
+  ChatEvent,
+  ChatRequest,
+  ChatTurn,
+  GenerationRequest,
+  GenerationResult,
+  TokenUsage,
+} from "./provider";
+import { approxTokenCount } from "@/lib/rag/tokens";
 import { AIProviderError } from "@/lib/errors";
 import {
   ANSWER_JSON_SCHEMA,
+  CONDENSE_SYSTEM_PROMPT,
+  FOLLOW_UPS_SYSTEM_PROMPT,
   JSON_INSTRUCTIONS,
   buildUserPrompt,
+  chatSystemPromptFor,
+  formatHistory,
+  formatSource,
   systemPromptFor,
 } from "@/lib/rag/prompt";
+import { condenseHeuristically } from "./condense";
 import { confidenceSchema } from "@/lib/status";
 
 // Strict for real Structured Outputs; tolerant of the small liberties other models
@@ -69,6 +84,7 @@ export function createOpenAIProvider(options: OpenAIProviderOptions): AIProvider
     new OpenAI({ apiKey: options.apiKey, baseURL: options.baseURL, maxRetries: 0 });
   const batchSize = options.embeddingBatchSize ?? 64;
   let jsonMode: JsonMode = options.jsonMode ?? "json_schema";
+  let streamUsage = true;
 
   const complete = (request: GenerationRequest, mode: JsonMode) => {
     const system =
@@ -173,7 +189,152 @@ export function createOpenAIProvider(options: OpenAIProviderOptions): AIProvider
         });
       }
 
-      return { ...parsed.data, model: completion.model ?? options.chatModel };
+      return {
+        ...parsed.data,
+        model: completion.model ?? options.chatModel,
+        usage: completion.usage
+          ? {
+              inputTokens: completion.usage.prompt_tokens,
+              outputTokens: completion.usage.completion_tokens,
+            }
+          : undefined,
+      };
+    },
+
+    async *chat(
+      request: ChatRequest,
+      chatOptions: { signal?: AbortSignal } = {},
+    ): AsyncIterable<ChatEvent> {
+      const messages = [
+        { role: "system" as const, content: chatSystemPromptFor(request.mode) },
+        ...request.history
+          .slice(-6)
+          .map((t) => ({ role: t.role, content: t.content.slice(0, 4000) })),
+        { role: "user" as const, content: buildUserPrompt(request.question, request.sources) },
+      ];
+      const open = (withUsage: boolean) =>
+        client.chat.completions.create(
+          {
+            model: options.chatModel,
+            temperature: 0.2,
+            stream: true,
+            messages,
+            ...(withUsage && streamUsage ? { stream_options: { include_usage: true } } : {}),
+          },
+          { signal: chatOptions.signal },
+        );
+
+      let stream: Awaited<ReturnType<typeof open>>;
+      try {
+        stream = await withRetry(() => open(true), { raw: true });
+      } catch (error) {
+        // Some compatible servers reject stream_options: retry once without it.
+        if (streamUsage && error instanceof APIError && /stream_options/i.test(error.message)) {
+          streamUsage = false;
+          stream = await withRetry(() => open(false));
+        } else {
+          throw toProviderError(error);
+        }
+      }
+
+      let text = "";
+      let usage: TokenUsage | undefined;
+      let model = options.chatModel;
+      try {
+        for await (const chunk of stream) {
+          if (chunk.model) model = chunk.model;
+          if (chunk.usage) {
+            usage = {
+              inputTokens: chunk.usage.prompt_tokens,
+              outputTokens: chunk.usage.completion_tokens,
+            };
+          }
+          const delta = chunk.choices[0]?.delta?.content;
+          if (delta) {
+            text += delta;
+            yield { type: "text", text: delta };
+          }
+        }
+      } catch (error) {
+        if (chatOptions.signal?.aborted) return;
+        throw toProviderError(error);
+      }
+      yield {
+        type: "usage",
+        model,
+        usage: usage ?? {
+          inputTokens: approxTokenCount(messages.map((m) => m.content).join("\n")),
+          outputTokens: approxTokenCount(text),
+        },
+      };
+    },
+
+    async condenseQuestion(history: ChatTurn[], question: string) {
+      if (!history.some((t) => t.role === "user")) return { query: question };
+      try {
+        const completion = await withRetry(() =>
+          client.chat.completions.create({
+            model: options.chatModel,
+            temperature: 0,
+            max_tokens: 120,
+            messages: [
+              { role: "system", content: CONDENSE_SYSTEM_PROMPT },
+              { role: "user", content: `${formatHistory(history)}\n\nLatest message: ${question}` },
+            ],
+          }),
+        );
+        const query = completion.choices[0]?.message?.content?.trim().replace(/^"|"$/g, "");
+        return {
+          query: query && query.length <= 500 ? query : question,
+          usage: completion.usage
+            ? {
+                inputTokens: completion.usage.prompt_tokens,
+                outputTokens: completion.usage.completion_tokens,
+              }
+            : undefined,
+        };
+      } catch {
+        // A follow-up that can't be rewritten is still answerable: fall back.
+        return { query: condenseHeuristically(history, question) };
+      }
+    },
+
+    async suggestFollowUps({ question, answer, sources }) {
+      try {
+        const context = sources
+          .slice(0, 8)
+          .map((src) => formatSource({ ...src, content: src.content.slice(0, 400) }))
+          .join("\n\n");
+        const completion = await withRetry(() =>
+          client.chat.completions.create({
+            model: options.chatModel,
+            temperature: 0.3,
+            max_tokens: 150,
+            messages: [
+              { role: "system", content: FOLLOW_UPS_SYSTEM_PROMPT },
+              {
+                role: "user",
+                content: `SOURCES:\n\n${context}\n\nQUESTION ASKED: ${question}\n\nANSWER GIVEN: ${answer.slice(0, 1500)}`,
+              },
+            ],
+          }),
+        );
+        const lines = (completion.choices[0]?.message?.content ?? "")
+          .split("\n")
+          .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
+          .filter((l) => l.length >= 6 && l.length <= 140);
+        return {
+          questions: lines.slice(0, 3),
+          usage: completion.usage
+            ? {
+                inputTokens: completion.usage.prompt_tokens,
+                outputTokens: completion.usage.completion_tokens,
+              }
+            : undefined,
+        };
+      } catch {
+        return { questions: [] };
+      }
     },
   };
 }

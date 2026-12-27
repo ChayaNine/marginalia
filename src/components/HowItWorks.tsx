@@ -4,7 +4,7 @@
 
 import { ArrowRight, CloudUpload, FileText, MousePointer2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { LinkButton } from "./ui";
+import { DemoButton } from "./site/DemoButton";
 
 function Stage({ children }: { children: ReactNode }) {
   return (
@@ -102,8 +102,8 @@ const steps = [
     art: <UploadIllustration />,
   },
   {
-    title: "2. Ask or import questions",
-    body: "Ask one question, or import a CSV and draft cited answers for every row at once.",
+    title: "2. Chat or import questions",
+    body: "Chat and follow up naturally, or import a questionnaire and draft a cited answer for every row.",
     art: <AskIllustration />,
   },
   {
@@ -121,9 +121,9 @@ export function HowItWorks() {
           From documents to approved answers
         </h2>
         <p className="mt-2 text-sm text-ink-muted">in 3 simple steps</p>
-        <LinkButton href="/ask" variant="primary" size="lg" className="mt-8">
-          Ask a question <ArrowRight aria-hidden="true" className="h-4 w-4" />
-        </LinkButton>
+        <DemoButton className="mt-8">
+          Try it with sample documents <ArrowRight aria-hidden="true" className="h-4 w-4" />
+        </DemoButton>
       </div>
       <ol className="mt-12 grid gap-10 md:grid-cols-3 md:gap-8">
         {steps.map((s) => (

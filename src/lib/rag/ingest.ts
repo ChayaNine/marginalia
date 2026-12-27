@@ -39,6 +39,10 @@ import { vectorToBytes } from "./vectors";
 export { PIPELINE_VERSION } from "@/lib/pipeline";
 
 export type IngestInput = {
+  /** Owner of the new document (null only for offline scripts). */
+  userId?: string | null;
+  /** Size cap for this upload, in MB (the user's plan); never above MAX_UPLOAD_MB. */
+  maxMb?: number;
   filename: string;
   mimeType: string;
   bytes: Uint8Array;
@@ -62,7 +66,7 @@ export function sha256Hex(bytes: Uint8Array): string {
 
 export async function ingestDocument(input: IngestInput): Promise<IngestedDocument> {
   const { provider, bytes } = input;
-  const maxMb = getEnv().MAX_UPLOAD_MB;
+  const maxMb = Math.min(input.maxMb ?? Infinity, getEnv().MAX_UPLOAD_MB);
   if (bytes.byteLength > maxMb * 1024 * 1024) throw new FileTooLargeError(maxMb);
   if (bytes.byteLength === 0) throw new ConflictError("The uploaded file is empty");
 
@@ -71,8 +75,9 @@ export async function ingestDocument(input: IngestInput): Promise<IngestedDocume
   const mimeType = input.mimeType || "application/octet-stream";
   const sha256 = sha256Hex(bytes);
 
-  const existing = await prisma.document.findUnique({
-    where: { sha256 },
+  const userId = input.userId ?? null;
+  const existing = await prisma.document.findFirst({
+    where: { userId, sha256 },
     select: { id: true, title: true, status: true, pipelineVersion: true, embeddingModel: true },
   });
   if (existing) {
@@ -104,6 +109,7 @@ export async function ingestDocument(input: IngestInput): Promise<IngestedDocume
 
   const document = await prisma.document.create({
     data: {
+      userId,
       title: titleFromFilename(input.filename),
       filename: input.filename,
       mimeType,
@@ -126,9 +132,10 @@ export async function ingestDocument(input: IngestInput): Promise<IngestedDocume
 export async function reprocessDocument(
   documentId: string,
   provider: AIProvider,
+  userId?: string,
 ): Promise<IngestedDocument> {
-  const document = await prisma.document.findUnique({
-    where: { id: documentId },
+  const document = await prisma.document.findFirst({
+    where: { id: documentId, ...(userId !== undefined ? { userId } : {}) },
     select: {
       id: true,
       filename: true,

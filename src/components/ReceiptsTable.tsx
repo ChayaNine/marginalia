@@ -46,7 +46,7 @@ export function ReceiptsTable() {
           with receipts
         </h2>
         <p className="mt-4 text-[15px] leading-relaxed text-ink-muted">
-          A model answering from memory gives you text. Marginalia gives you text you can check.
+          A model answering from memory gives you text. Margidoc gives you text you can check.
         </p>
       </div>
 
@@ -57,7 +57,7 @@ export function ReceiptsTable() {
             <span aria-hidden="true" className="text-brand-gradient text-base font-extrabold">
               §
             </span>
-            Marginalia
+            Margidoc
           </span>
           <span className="text-center text-ink-muted">From memory</span>
         </div>

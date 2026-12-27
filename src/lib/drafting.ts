@@ -10,25 +10,43 @@
 import type { AIProvider } from "@/lib/ai/provider";
 import { prisma } from "@/lib/db";
 import { answerWithCitationsInclude, toAnswerDTO, type AnswerDTO } from "@/lib/dto";
-import { ConflictError, NotFoundError, errorMessage } from "@/lib/errors";
+import { ConflictError, NotFoundError, PlanLimitError, errorMessage } from "@/lib/errors";
 import { answerQuestion } from "@/lib/rag/answer";
 import { createDbRetriever } from "@/lib/rag/retrieve";
+import { assertAiAllowance, recordUsage, type Metered } from "@/lib/usage";
 
-export async function draftAnswer(questionId: string, provider: AIProvider): Promise<AnswerDTO> {
-  const question = await prisma.question.findUnique({
-    where: { id: questionId },
+/**
+ * Drafts (or redrafts) one question's answer from the owner's documents. With
+ * `owner`, the question must belong to them, and the draft counts as one AI
+ * action against their daily allowance.
+ */
+export async function draftAnswer(
+  questionId: string,
+  provider: AIProvider,
+  owner?: Metered,
+): Promise<AnswerDTO> {
+  const question = await prisma.question.findFirst({
+    where: { id: questionId, ...(owner ? { questionSet: { userId: owner.id } } : {}) },
     include: { answer: { select: { status: true } } },
   });
   if (!question) throw new NotFoundError("Question");
   if (question.answer?.status === "APPROVED") {
     throw new ConflictError("This answer is approved. Un-approve it before regenerating.");
   }
+  if (owner) await assertAiAllowance(owner);
 
   const result = await answerQuestion({
     question: question.text,
     provider,
-    retriever: createDbRetriever(provider.embeddingModel),
+    retriever: createDbRetriever(provider.embeddingModel, owner?.id),
   });
+  if (owner) {
+    await recordUsage(owner.id, "draft", {
+      model: result.usage ? result.model : null,
+      inputTokens: result.usage?.inputTokens,
+      outputTokens: result.usage?.outputTokens,
+    });
+  }
 
   const saved = await prisma.$transaction(async (tx) => {
     const answer = await tx.answer.upsert({
@@ -78,15 +96,18 @@ export type DraftBatchResult = {
   /** Questions in the set that still have no answer (including ones that just failed). */
   remaining: number;
   failed: { questionId: string; error: string }[];
+  /** Set when the batch stopped because the daily AI allowance ran out. */
+  limit?: { message: string; details: unknown };
 };
 
 export async function draftPending(
   questionSetId: string,
   provider: AIProvider,
   limit = 5,
+  owner?: Metered,
 ): Promise<DraftBatchResult> {
-  const set = await prisma.questionSet.findUnique({
-    where: { id: questionSetId },
+  const set = await prisma.questionSet.findFirst({
+    where: { id: questionSetId, ...(owner ? { userId: owner.id } : {}) },
     select: { id: true },
   });
   if (!set) throw new NotFoundError("Question set");
@@ -100,15 +121,22 @@ export async function draftPending(
 
   let drafted = 0;
   const failed: DraftBatchResult["failed"] = [];
+  let stoppedAt: DraftBatchResult["limit"];
   for (const q of pending) {
     try {
-      await draftAnswer(q.id, provider);
+      await draftAnswer(q.id, provider, owner);
       drafted++;
     } catch (error) {
+      if (error instanceof PlanLimitError) {
+        // Out of allowance: stop the batch, don't mark the rest as failed.
+        if (drafted === 0) throw error;
+        stoppedAt = { message: error.message, details: error.details };
+        break;
+      }
       failed.push({ questionId: q.id, error: errorMessage(error) });
     }
   }
 
   const remaining = await prisma.question.count({ where: { questionSetId, answer: null } });
-  return { drafted, remaining, failed };
+  return { drafted, remaining, failed, ...(stoppedAt ? { limit: stoppedAt } : {}) };
 }
