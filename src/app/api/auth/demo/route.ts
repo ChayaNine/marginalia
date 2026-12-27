@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const POST = withErrorHandling(async (request) => {
   const current = await getRequestUser(request);
   if (current) return json({ user: publicUser(current) }); // already signed in
-  rateLimit(
+  await rateLimit(
     `demo:${clientIp(request)}`,
     5,
     60 * 60_000,

@@ -1,6 +1,33 @@
 # Deploying Margidoc on a VPS (Hostinger, PM2, Nginx)
 
-This is the setup margidoc.com runs on: one Node process under PM2, Nginx in front with HTTPS, SQLite on the server's disk.
+Margidoc.com runs on Vercel, where a durable managed PostgreSQL database is
+required. The local/VPS procedure below remains available for standalone
+installations; do not use the SQLite migration on Vercel.
+
+## Vercel + Supabase (production)
+
+1. Create a dedicated Supabase project, separate from other products. Apply
+   `prisma/postgres/001_initial.sql` once. It creates the server-only
+   `margidoc` schema, foreign keys, indexes and row-level security. It does
+   not expose application tables to Supabase's public REST API.
+2. Connect the project using the Vercel/Supabase integration (server-side
+   `POSTGRES_PRISMA_URL` or `POSTGRES_URL`, preferably transaction pooler).
+   A direct `DATABASE_URL` may also be provided. Never put the credentials in
+   GitHub or a `NEXT_PUBLIC_*` variable. Use an isolated database for previews
+   if you allow authenticated preview testing.
+3. Deploy the reviewed Git branch. `npm ci` generates both Prisma clients.
+   Vercel refuses a local SQLite URL; server functions share durable Postgres.
+4. Verify `/api/health`, signup/login, demo, private document upload, and
+   chat on the deployed site. The default Vercel payload cap limits uploads
+   to 4 MB (higher limits need a direct-to-object-storage flow).
+5. Keep Stripe disabled unless its live or test keys and webhook are
+   deliberately configured. Keep OAuth / database credentials server-only.
+
+Existing SQLite records are NOT automatically copied into Postgres. If a real
+SQLite backup exists, export/import it only after confirming its provenance and
+ownership. Never assign old unowned documents to a new public registration.
+
+## Standalone VPS with SQLite
 
 ## First deploy
 

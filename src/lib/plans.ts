@@ -26,6 +26,12 @@ function envInt(name: string, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
+// Reserve room for multipart form overhead under Vercel's 4.5 MB default
+// function payload limit. Local/VPS installs retain the original plan limits.
+function uploadLimit(name: string, fallback: number): number {
+  return Math.min(envInt(name, fallback), process.env.VERCEL === "1" ? 4 : Infinity);
+}
+
 export function getPlans(): Record<PlanId, Plan> {
   return {
     GUEST: {
@@ -34,7 +40,7 @@ export function getPlans(): Record<PlanId, Plan> {
       priceMonthlyUsd: 0,
       dailyAiActions: envInt("PLAN_GUEST_DAILY_AI", 20),
       maxDocuments: envInt("PLAN_GUEST_MAX_DOCUMENTS", 5),
-      maxUploadMb: envInt("PLAN_GUEST_MAX_UPLOAD_MB", 5),
+      maxUploadMb: uploadLimit("PLAN_GUEST_MAX_UPLOAD_MB", 5),
       maxQuestionSets: envInt("PLAN_GUEST_MAX_SETS", 2),
       maxQuestionsPerSet: envInt("PLAN_GUEST_MAX_QUESTIONS", 50),
       blurb: "Try it instantly with a sample workspace. Kept for 7 days.",
@@ -46,7 +52,7 @@ export function getPlans(): Record<PlanId, Plan> {
       priceMonthlyUsd: 0,
       dailyAiActions: envInt("PLAN_FREE_DAILY_AI", 50),
       maxDocuments: envInt("PLAN_FREE_MAX_DOCUMENTS", 20),
-      maxUploadMb: envInt("PLAN_FREE_MAX_UPLOAD_MB", 10),
+      maxUploadMb: uploadLimit("PLAN_FREE_MAX_UPLOAD_MB", 10),
       maxQuestionSets: envInt("PLAN_FREE_MAX_SETS", 5),
       maxQuestionsPerSet: envInt("PLAN_FREE_MAX_QUESTIONS", 100),
       blurb: "For trying it on your own documents.",
@@ -62,7 +68,7 @@ export function getPlans(): Record<PlanId, Plan> {
       priceMonthlyUsd: envInt("PLAN_PRO_PRICE_USD", 12),
       dailyAiActions: envInt("PLAN_PRO_DAILY_AI", 1000),
       maxDocuments: envInt("PLAN_PRO_MAX_DOCUMENTS", 500),
-      maxUploadMb: envInt("PLAN_PRO_MAX_UPLOAD_MB", 32),
+      maxUploadMb: uploadLimit("PLAN_PRO_MAX_UPLOAD_MB", 32),
       maxQuestionSets: envInt("PLAN_PRO_MAX_SETS", 200),
       maxQuestionsPerSet: envInt("PLAN_PRO_MAX_QUESTIONS", 500),
       blurb: "For answering questionnaires every week.",

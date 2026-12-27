@@ -48,7 +48,15 @@ let cached: Env | undefined;
 export function getEnv(): Env {
   if (cached) return cached;
 
-  const parsed = envSchema.safeParse(process.env);
+  // Vercel's Supabase integration supplies a transaction-pooler URL.
+  // Prefer that URL, but allow explicit DATABASE_URL for self-managed deployments.
+  const parsed = envSchema.safeParse({
+    ...process.env,
+    DATABASE_URL:
+      process.env.VERCEL === "1"
+        ? process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || process.env.DATABASE_URL
+        : process.env.DATABASE_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL,
+  });
   if (!parsed.success) {
     const problems = parsed.error.issues
       .map((i) => `${i.path.join(".") || "env"}: ${i.message}`)

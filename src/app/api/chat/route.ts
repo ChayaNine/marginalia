@@ -41,7 +41,7 @@ export async function POST(request: Request): Promise<Response> {
   request.signal?.addEventListener("abort", () => abort.abort());
   try {
     const user = await requireUser(request);
-    rateLimit(
+    await rateLimit(
       `chat:${user.id}`,
       30,
       60_000,

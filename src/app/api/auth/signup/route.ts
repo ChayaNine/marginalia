@@ -11,7 +11,7 @@ import { parseJsonBody, withErrorHandling } from "@/lib/http";
 export const dynamic = "force-dynamic";
 
 export const POST = withErrorHandling(async (request) => {
-  rateLimit(
+  await rateLimit(
     `signup:${clientIp(request)}`,
     10,
     60 * 60_000,

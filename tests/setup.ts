@@ -24,6 +24,10 @@ for (const dir of readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
 }
 db.close();
 
+// Never allow deployment environment variables to redirect tests to production.
+delete process.env.VERCEL;
+delete process.env.POSTGRES_PRISMA_URL;
+delete process.env.POSTGRES_URL;
 process.env.DATABASE_URL = `file:${dbPath}`;
 process.env.AI_PROVIDER = "mock";
 process.env.OPENAI_API_KEY = "";

@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export const GET = withErrorHandling(async (request) => {
   const user = await requireUser(request);
-  rateLimit(`export:${user.id}`, 10, 60 * 60_000);
+  await rateLimit(`export:${user.id}`, 10, 60 * 60_000);
   const data = await exportUserData(user.id);
   const date = new Date().toISOString().slice(0, 10);
   return new Response(JSON.stringify(data, null, 2), {

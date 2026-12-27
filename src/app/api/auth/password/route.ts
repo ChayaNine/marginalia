@@ -18,7 +18,7 @@ const bodySchema = z.object({
 
 export const POST = withErrorHandling(async (request) => {
   const user = await requireMember(request, "set a password");
-  rateLimit(
+  await rateLimit(
     `password:${user.id}`,
     10,
     15 * 60_000,

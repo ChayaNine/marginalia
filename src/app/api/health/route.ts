@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 export const GET = withErrorHandling(async () => {
   const provider = getProvider();
-  await prisma.$queryRawUnsafe("SELECT 1");
+  await prisma.user.findFirst({ select: { id: true } });
   return json({
     ok: true,
     provider: provider.name,
