@@ -2,17 +2,18 @@
 // citations) followed by the name.
 
 import Link from "next/link";
+import { APP_NAME } from "@/lib/brand";
 import { cn } from "./ui";
 
-export function Logo({ className }: { className?: string }) {
+export function Logo({ className, href = "/" }: { className?: string; href?: string }) {
   return (
     <Link
-      href="/"
+      href={href}
       className={cn(
         "flex items-center gap-1.5 text-[17px] font-bold tracking-[-0.02em] text-ink",
         className,
       )}
-      aria-label="Marginalia home"
+      aria-label={`${APP_NAME} home`}
     >
       <span
         aria-hidden="true"
@@ -20,7 +21,7 @@ export function Logo({ className }: { className?: string }) {
       >
         §
       </span>
-      marginalia
+      {APP_NAME.toLowerCase()}
     </Link>
   );
 }

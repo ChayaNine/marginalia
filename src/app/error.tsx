@@ -19,25 +19,27 @@ export default function ErrorPage({
   }, [error]);
 
   return (
-    <PageHero eyebrow="Error" title="Something went wrong">
-      <div className="mx-auto mt-8 max-w-lg text-left">
-        <ErrorBox>
-          {isSchemaOutOfDate(error)
-            ? SCHEMA_OUT_OF_DATE_MESSAGE
-            : error.message || "An unexpected error occurred."}
-          {error.digest && (
-            <span className="ml-2 font-mono text-xs opacity-70">ref {error.digest}</span>
-          )}
-        </ErrorBox>
-      </div>
-      <div className="mt-8 flex justify-center gap-3">
-        <Button variant="primary" size="lg" onClick={reset}>
-          Try again
-        </Button>
-        <LinkButton href="/" variant="secondary" size="lg">
-          Back to documents
-        </LinkButton>
-      </div>
-    </PageHero>
+    <main className="mx-auto max-w-6xl px-4 pt-10 sm:px-6">
+      <PageHero eyebrow="Error" title="Something went wrong">
+        <div className="mx-auto mt-8 max-w-lg text-left">
+          <ErrorBox>
+            {isSchemaOutOfDate(error)
+              ? SCHEMA_OUT_OF_DATE_MESSAGE
+              : error.message || "An unexpected error occurred."}
+            {error.digest && (
+              <span className="ml-2 font-mono text-xs opacity-70">ref {error.digest}</span>
+            )}
+          </ErrorBox>
+        </div>
+        <div className="mt-8 flex justify-center gap-3">
+          <Button variant="primary" size="lg" onClick={reset}>
+            Try again
+          </Button>
+          <LinkButton href="/" variant="secondary" size="lg">
+            Go home
+          </LinkButton>
+        </div>
+      </PageHero>
+    </main>
   );
 }

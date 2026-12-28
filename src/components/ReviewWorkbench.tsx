@@ -7,6 +7,7 @@
 // splice back in. No global store needed at this size.
 
 import { Check, Download, Pencil, RotateCcw, Sparkles } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { api, messageOf, patchJson, postJson } from "@/lib/api-client";
 import type { AnswerDTO, QuestionDTO, QuestionSetDTO } from "@/lib/dto";
@@ -39,6 +40,7 @@ function bucket(q: QuestionDTO): Exclude<Filter, "all"> {
 }
 
 export function ReviewWorkbench({ initial }: { initial: QuestionSetDTO }) {
+  const router = useRouter();
   const [set, setSet] = useState<QuestionSetDTO>(initial);
   const [filter, setFilter] = useState<Filter>("all");
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +91,10 @@ export function ReviewWorkbench({ initial }: { initial: QuestionSetDTO }) {
         failed += batch.failed.length;
         await reloadSet();
         setDrafting({ running: true, failed });
+        if (batch.limit) {
+          setError(batch.limit.message);
+          break;
+        }
         if (cancelRef.current || batch.remaining === 0 || batch.drafted === 0) {
           if (batch.drafted === 0 && batch.remaining > 0 && batch.failed[0])
             setError(`Drafting stopped: ${batch.failed[0].error}`);
@@ -99,6 +105,7 @@ export function ReviewWorkbench({ initial }: { initial: QuestionSetDTO }) {
       setError(messageOf(e));
     } finally {
       setDrafting({ running: false, failed });
+      router.refresh(); // the app bar's "left today" count
     }
   }
 
@@ -110,6 +117,7 @@ export function ReviewWorkbench({ initial }: { initial: QuestionSetDTO }) {
         {},
       );
       replaceAnswer(questionId, answer);
+      router.refresh();
     } catch (e) {
       setError(messageOf(e));
     }
@@ -134,11 +142,11 @@ export function ReviewWorkbench({ initial }: { initial: QuestionSetDTO }) {
 
   return (
     <div className="pt-6">
-      <BackLink href="/question-sets">All question sets</BackLink>
+      <BackLink href="/question-sets">All questionnaires</BackLink>
 
       <div className="mt-6">
         <PageHeader
-          eyebrow="Question set"
+          eyebrow="Questionnaire"
           title={set.name}
           description={
             <>

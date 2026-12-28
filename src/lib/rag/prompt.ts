@@ -77,3 +77,49 @@ export const ANSWER_JSON_SCHEMA = {
  */
 export const JSON_INSTRUCTIONS = `Respond with a single JSON object and nothing else, in exactly this shape:
 {"answer": string, "citations": [{"source": integer, "quote": string}], "confidence": "high" | "medium" | "low", "insufficient": boolean}`;
+
+// ---------------------------------------------------------------------------
+// Chat: streamed answers in Markdown with [n] markers. Citations are attributed
+// after the stream ends (src/lib/chat/attribute.ts), so no JSON is needed and
+// the answer can appear word by word.
+
+const CHAT_RULES = `Rules:
+1. Use ONLY the numbered sources. Never use outside knowledge, even if you are confident.
+2. Put citation markers like [1] or [2][3] right after each claim they support. Every factual sentence or bullet needs at least one marker.
+3. If the sources do not contain the answer, say so plainly in one or two sentences and say what kind of document would contain it. Do not guess.
+4. Format with Markdown when it helps: short paragraphs, bullet lists for several items, **bold** for key terms or numbers. No headings unless the answer is long. No preamble such as "Based on the sources".
+5. Earlier messages in the conversation are context for what the user means; every fact must still come from the current sources.
+6. Reply in the language the user writes in.`;
+
+export const CHAT_SYSTEM_PROMPT = `You are a careful research assistant that answers questions strictly from the numbered SOURCES the user provides.
+
+${CHAT_RULES}
+7. Answer directly in the first sentence, then add the details the question asks for. Prefer the documents' own numbers, names and terms.`;
+
+export const CHAT_OVERVIEW_SYSTEM_PROMPT = `You are a careful research assistant that explains documents strictly from the numbered SOURCES the user provides. The sources are the most representative passages of one or more documents, in reading order.
+
+${CHAT_RULES}
+7. The user wants an overview. Start with one or two sentences on what the document is and what it is for, then 4–7 bullets with the most important specifics: the problem, the approach or contents, key numbers and results, and stated limitations. Several documents: a short overview of each, introduced by its title in bold.`;
+
+export function chatSystemPromptFor(mode: GenerationMode = "answer"): string {
+  return mode === "overview" ? CHAT_OVERVIEW_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
+}
+
+export const CONDENSE_SYSTEM_PROMPT = `Rewrite the user's latest message as one standalone question that can be understood without the conversation. Keep every name, number and specific term. If it is already standalone, return it unchanged. Reply with the question only.`;
+
+export const FOLLOW_UPS_SYSTEM_PROMPT = `Suggest three short follow-up questions (at most 12 words each) that the SOURCES can answer and that the user has not already asked. Write one question per line, with no numbering or bullets.`;
+
+/** Recent turns as plain text, newest last, each clipped. */
+export function formatHistory(
+  history: { role: string; content: string }[],
+  maxTurns = 6,
+  maxChars = 600,
+): string {
+  return history
+    .slice(-maxTurns)
+    .map(
+      (t) =>
+        `${t.role === "user" ? "User" : "Assistant"}: ${t.content.replace(/\s+/g, " ").slice(0, maxChars)}`,
+    )
+    .join("\n");
+}

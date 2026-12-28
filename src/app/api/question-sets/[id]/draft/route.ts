@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { getProvider } from "@/lib/ai";
+import { requireUser } from "@/lib/auth/current";
 import { draftPending } from "@/lib/drafting";
 import { json, parseJsonBody, withErrorHandling, type RouteContext } from "@/lib/http";
 import { DRAFT_BATCH_SIZE } from "@/lib/limits";
@@ -17,8 +18,9 @@ const bodySchema = z.object({
 });
 
 export const POST = withErrorHandling<Context>(async (request, { params }) => {
+  const user = await requireUser(request);
   const { id } = await params;
   const body = await parseJsonBody(request, bodySchema, { optional: true });
-  const result = await draftPending(id, getProvider(), body.limit ?? DRAFT_BATCH_SIZE);
+  const result = await draftPending(id, getProvider(), body.limit ?? DRAFT_BATCH_SIZE, user);
   return json(result);
 });

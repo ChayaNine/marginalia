@@ -1,7 +1,10 @@
 // Loads the sample handbook and question set so the app has something to show.
 //
-//   npm run seed          # skips anything already present
-//   npm run seed -- --reset   # wipes documents and question sets first
+//   npm run seed                          # skips anything already present
+//   npm run seed -- --reset               # wipes unowned documents and question sets first
+//   npm run seed -- --user you@example.com   # into that account instead
+//
+// Without --user the samples are unowned and never assigned to public signups.
 //
 // Runs through the same ingestion code as an upload, with whichever provider the
 // environment selects (mock by default), so it doubles as a smoke test.
@@ -27,19 +30,29 @@ async function main() {
     `Seeding with provider "${provider.name}" (${provider.embeddingModel} / ${provider.chatModel})`,
   );
 
+  const emailAt = process.argv.indexOf("--user");
+  const email = emailAt > 0 ? process.argv[emailAt + 1]?.toLowerCase() : undefined;
+  let userId: string | null = null;
+  if (email) {
+    const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    if (!user) throw new Error(`No account with email ${email}. Sign up in the app first.`);
+    userId = user.id;
+  }
+
   if (reset) {
-    await prisma.questionSet.deleteMany();
-    await prisma.document.deleteMany();
+    await prisma.questionSet.deleteMany({ where: { userId } });
+    await prisma.document.deleteMany({ where: { userId } });
     console.log("Cleared existing documents and question sets.");
   }
 
   // 1. Document
   const bytes = new Uint8Array(readFileSync(path.join(DATA_DIR, HANDBOOK)));
-  const existing = await prisma.document.findUnique({ where: { sha256: sha256Hex(bytes) } });
+  const existing = await prisma.document.findFirst({ where: { userId, sha256: sha256Hex(bytes) } });
   if (existing) {
     console.log(`Document already present: "${existing.title}" (${existing.status})`);
   } else {
     const doc = await ingestDocument({
+      userId,
       filename: HANDBOOK,
       mimeType: "text/markdown",
       bytes,
@@ -49,7 +62,7 @@ async function main() {
   }
 
   // 2. Question set
-  let set = await prisma.questionSet.findFirst({ where: { name: SET_NAME } });
+  let set = await prisma.questionSet.findFirst({ where: { userId, name: SET_NAME } });
   if (set) {
     console.log(`Question set already present: "${set.name}"`);
   } else {
@@ -57,6 +70,7 @@ async function main() {
     const { questions } = extractQuestions(rows);
     set = await prisma.questionSet.create({
       data: {
+        userId,
         name: SET_NAME,
         questions: { create: questions.map((text, index) => ({ index, text })) },
       },

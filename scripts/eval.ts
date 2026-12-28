@@ -64,6 +64,9 @@ async function main() {
     raw.exec(readFileSync(path.join(migrations, m, "migration.sql"), "utf8"));
   }
   raw.close();
+  delete process.env.VERCEL;
+  delete process.env.POSTGRES_PRISMA_URL;
+  delete process.env.POSTGRES_URL;
   process.env.DATABASE_URL = `file:${dbFile}`;
 
   const { getProvider } = await import("../src/lib/ai");

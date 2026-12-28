@@ -382,3 +382,137 @@ describe("getProvider", () => {
     }
   });
 });
+
+describe("chat (streaming)", () => {
+  async function* chunks(parts: object[]) {
+    for (const p of parts) yield p;
+  }
+  const sources = [
+    { index: 1, documentTitle: "Policy", chunkIndex: 0, content: "Reviews happen quarterly." },
+  ];
+
+  it("streams text deltas, sends history, and reports usage from the final chunk", async () => {
+    let params: Record<string, unknown> = {};
+    const client = fakeClient({
+      chat: async (p) => {
+        params = p;
+        return chunks([
+          { model: "gpt-4o-mini-2024", choices: [{ delta: { content: "Every " } }] },
+          { choices: [{ delta: { content: "quarter [1]." } }] },
+          { choices: [], usage: { prompt_tokens: 120, completion_tokens: 6 } },
+        ]);
+      },
+    });
+    const provider = createOpenAIProvider({
+      apiKey: "k",
+      chatModel: "gpt-4o-mini",
+      embeddingModel: "e",
+      client,
+    });
+    const events = [];
+    for await (const e of provider.chat({
+      question: "And admins?",
+      history: [
+        { role: "user", content: "How often are reviews?" },
+        { role: "assistant", content: "Quarterly [1]." },
+      ],
+      sources,
+      mode: "answer",
+    }))
+      events.push(e);
+
+    expect(events).toEqual([
+      { type: "text", text: "Every " },
+      { type: "text", text: "quarter [1]." },
+      { type: "usage", model: "gpt-4o-mini-2024", usage: { inputTokens: 120, outputTokens: 6 } },
+    ]);
+    expect(params).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+    const messages = params.messages as { role: string; content: string }[];
+    expect(messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(messages[3].content).toContain("Reviews happen quarterly.");
+  });
+
+  it("retries without stream_options for servers that reject it, and estimates usage", async () => {
+    const seen: unknown[] = [];
+    const client = fakeClient({
+      chat: async (p) => {
+        seen.push(p.stream_options);
+        if (p.stream_options)
+          throw apiError(400, "Unrecognized request argument supplied: stream_options");
+        return chunks([{ choices: [{ delta: { content: "Hi there." } }] }]);
+      },
+    });
+    const provider = createOpenAIProvider({
+      apiKey: "k",
+      chatModel: "local",
+      embeddingModel: "e",
+      client,
+    });
+    const events = [];
+    for await (const e of provider.chat({ question: "q", history: [], sources, mode: "answer" }))
+      events.push(e);
+    expect(seen).toEqual([{ include_usage: true }, undefined]);
+    const usage = events.at(-1);
+    expect(usage).toMatchObject({ type: "usage", model: "local" });
+    if (usage?.type !== "usage") throw new Error();
+    expect(usage.usage.inputTokens).toBeGreaterThan(0);
+    expect(usage.usage.outputTokens).toBeGreaterThan(0);
+  });
+
+  it("rewrites follow-ups with the model and falls back offline when that fails", async () => {
+    const ok = createOpenAIProvider({
+      apiKey: "k",
+      chatModel: "c",
+      embeddingModel: "e",
+      client: fakeClient({
+        chat: async () => ({
+          choices: [{ message: { content: '"Who performs user access reviews?"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8 },
+        }),
+      }),
+    });
+    const history = [{ role: "user" as const, content: "How often are user access reviews?" }];
+    expect(await ok.condenseQuestion(history, "Who does them?")).toEqual({
+      query: "Who performs user access reviews?",
+      usage: { inputTokens: 40, outputTokens: 8 },
+    });
+    // No history: no call at all.
+    expect(await ok.condenseQuestion([], "Standalone?")).toEqual({ query: "Standalone?" });
+
+    const failing = createOpenAIProvider({
+      apiKey: "k",
+      chatModel: "c",
+      embeddingModel: "e",
+      client: fakeClient({ chat: async () => Promise.reject(apiError(401, "bad key")) }),
+    });
+    expect((await failing.condenseQuestion(history, "Who does them?")).query).toBe(
+      "Who does them? (How often are user access reviews?)",
+    );
+  });
+
+  it("parses suggested follow-up questions, dropping numbering", async () => {
+    const provider = createOpenAIProvider({
+      apiKey: "k",
+      chatModel: "c",
+      embeddingModel: "e",
+      client: fakeClient({
+        chat: async () => ({
+          choices: [
+            {
+              message: {
+                content:
+                  "1. Who reviews access?\n- How long are logs kept?\n\nx\nWhat about backups?",
+              },
+            },
+          ],
+        }),
+      }),
+    });
+    const { questions } = await provider.suggestFollowUps({ question: "q", answer: "a", sources });
+    expect(questions).toEqual([
+      "Who reviews access?",
+      "How long are logs kept?",
+      "What about backups?",
+    ]);
+  });
+});

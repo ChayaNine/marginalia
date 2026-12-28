@@ -1,19 +1,28 @@
-// GET    /api/documents/:id — document with its summary and passages (text only, no vectors)
+// GET    /api/documents/:id — one of the user's documents, with its summary and passages
+// PATCH  /api/documents/:id — rename it { title }
 // DELETE /api/documents/:id — remove it (passages, stored file and citations cascade)
 
+import { z } from "zod";
+import { requireUser } from "@/lib/auth/current";
 import { prisma } from "@/lib/db";
-import { documentWithCountInclude, toDocumentDetailDTO, type ChunkDTO } from "@/lib/dto";
+import {
+  documentWithCountInclude,
+  toDocumentDetailDTO,
+  toDocumentDTO,
+  type ChunkDTO,
+} from "@/lib/dto";
 import { NotFoundError } from "@/lib/errors";
-import { json, withErrorHandling, type RouteContext } from "@/lib/http";
+import { json, parseJsonBody, withErrorHandling, type RouteContext } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
 type Context = RouteContext<{ id: string }>;
 
-export const GET = withErrorHandling<Context>(async (_request, { params }) => {
+export const GET = withErrorHandling<Context>(async (request, { params }) => {
+  const user = await requireUser(request);
   const { id } = await params;
-  const row = await prisma.document.findUnique({
-    where: { id },
+  const row = await prisma.document.findFirst({
+    where: { id, userId: user.id },
     include: {
       ...documentWithCountInclude,
       chunks: {
@@ -36,9 +45,32 @@ export const GET = withErrorHandling<Context>(async (_request, { params }) => {
   return json({ document: toDocumentDetailDTO(row), chunks });
 });
 
-export const DELETE = withErrorHandling<Context>(async (_request, { params }) => {
+const patchSchema = z.object({ title: z.string().trim().min(1, "Title is required").max(200) });
+
+export const PATCH = withErrorHandling<Context>(async (request, { params }) => {
+  const user = await requireUser(request);
   const { id } = await params;
-  const existing = await prisma.document.findUnique({ where: { id }, select: { id: true } });
+  const body = await parseJsonBody(request, patchSchema);
+  const existing = await prisma.document.findFirst({
+    where: { id, userId: user.id },
+    select: { id: true },
+  });
+  if (!existing) throw new NotFoundError("Document");
+  const row = await prisma.document.update({
+    where: { id },
+    data: { title: body.title },
+    include: documentWithCountInclude,
+  });
+  return json({ document: toDocumentDTO(row) });
+});
+
+export const DELETE = withErrorHandling<Context>(async (request, { params }) => {
+  const user = await requireUser(request);
+  const { id } = await params;
+  const existing = await prisma.document.findFirst({
+    where: { id, userId: user.id },
+    select: { id: true },
+  });
   if (!existing) throw new NotFoundError("Document");
   await prisma.document.delete({ where: { id } });
   return new Response(null, { status: 204 });

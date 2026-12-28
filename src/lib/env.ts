@@ -10,21 +10,10 @@ const emptyToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === 
 
 export const DEFAULT_DATABASE_URL = "file:./dev.db";
 
-
 const envSchema = z.object({
-  DATABASE_URL: z.preprocess(
-    emptyToUndefined,
-    z.string().default(DEFAULT_DATABASE_URL),
-  ),
-  TURSO_DATABASE_URL: z.preprocess(
-    emptyToUndefined,
-    z.string().optional(),
-  ),
-  TURSO_AUTH_TOKEN: z.preprocess(
-    emptyToUndefined,
-    z.string().optional(),
-  ),
-  OPENAI_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),  // Any OpenAI-compatible server: Ollama, LM Studio, Groq, OpenRouter, Gemini…
+  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().default(DEFAULT_DATABASE_URL)),
+  OPENAI_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  // Any OpenAI-compatible server: Ollama, LM Studio, Groq, OpenRouter, Gemini…
   OPENAI_BASE_URL: z.preprocess(
     emptyToUndefined,
     z
@@ -41,7 +30,7 @@ const envSchema = z.object({
   // "local" embeds offline (the demo-mode hashing) while a real model writes the
   // answers — for chat-only services without an embeddings endpoint (Groq, OpenRouter).
   EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(["openai", "local"]).optional()),
-  MAX_UPLOAD_MB: z.preprocess(emptyToUndefined, z.coerce.number().positive().default(10)),
+  MAX_UPLOAD_MB: z.preprocess(emptyToUndefined, z.coerce.number().positive().default(32)),
 });
 
 export type ProviderName = "openai" | "mock";
@@ -59,7 +48,15 @@ let cached: Env | undefined;
 export function getEnv(): Env {
   if (cached) return cached;
 
-  const parsed = envSchema.safeParse(process.env);
+  // Vercel's Supabase integration supplies a transaction-pooler URL.
+  // Prefer that URL, but allow explicit DATABASE_URL for self-managed deployments.
+  const parsed = envSchema.safeParse({
+    ...process.env,
+    DATABASE_URL:
+      process.env.VERCEL === "1"
+        ? process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || process.env.DATABASE_URL
+        : process.env.DATABASE_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL,
+  });
   if (!parsed.success) {
     const problems = parsed.error.issues
       .map((i) => `${i.path.join(".") || "env"}: ${i.message}`)

@@ -3,6 +3,7 @@
 // "approved" (default) exports only human-approved rows: that is the file you would
 // actually send to someone. "all" includes drafts and rejected rows with their status.
 
+import { requireUser } from "@/lib/auth/current";
 import { prisma } from "@/lib/db";
 import { toCsv } from "@/lib/csv";
 import { questionSetInclude, toQuestionSetDTO } from "@/lib/dto";
@@ -15,13 +16,17 @@ export const dynamic = "force-dynamic";
 type Context = RouteContext<{ id: string }>;
 
 export const GET = withErrorHandling<Context>(async (request, { params }) => {
+  const user = await requireUser(request);
   const { id } = await params;
   const scope = new URL(request.url).searchParams.get("scope") ?? "approved";
   if (scope !== "approved" && scope !== "all") {
     throw new ValidationError("scope must be 'approved' or 'all'");
   }
 
-  const row = await prisma.questionSet.findUnique({ where: { id }, include: questionSetInclude });
+  const row = await prisma.questionSet.findFirst({
+    where: { id, userId: user.id },
+    include: questionSetInclude,
+  });
   if (!row) throw new NotFoundError("Question set");
   const set = toQuestionSetDTO(row);
 

@@ -34,3 +34,32 @@ jobs:
         run: npm run build
         env:
           DATABASE_URL: "file:./ci.db"
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-ci-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_POSTGRES_URL: postgresql://postgres:local-ci-test-only@127.0.0.1:5432/postgres
+      AI_PROVIDER: mock
+      VERCEL: "1"
+      DATABASE_URL: postgresql://postgres:local-ci-test-only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/postgres-smoke.mjs

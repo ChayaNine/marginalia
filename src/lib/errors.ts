@@ -62,6 +62,46 @@ export class ExtractionError extends AppError {
   }
 }
 
+export class UnauthorizedError extends AppError {
+  constructor(message = "Please sign in to continue.") {
+    super("unauthorized", message, 401);
+    this.name = "UnauthorizedError";
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = "You don't have access to that.") {
+    super("forbidden", message, 403);
+    this.name = "ForbiddenError";
+  }
+}
+
+export class RateLimitError extends AppError {
+  constructor(message: string, retryAfterSeconds: number) {
+    super("rate_limited", message, 429, { retryAfterSeconds });
+    this.name = "RateLimitError";
+  }
+}
+
+/** A plan limit was reached: the daily AI allowance, document count, file size… */
+export class PlanLimitError extends AppError {
+  constructor(message: string, details?: unknown) {
+    super("plan_limit", message, 402, details);
+    this.name = "PlanLimitError";
+  }
+}
+
+export class BillingNotConfiguredError extends AppError {
+  constructor() {
+    super(
+      "billing_not_configured",
+      "Billing isn't set up on this server yet. Add STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET and STRIPE_PRICE_PRO to enable upgrades.",
+      503,
+    );
+    this.name = "BillingNotConfiguredError";
+  }
+}
+
 export class AIProviderError extends AppError {
   constructor(message: string, details?: unknown) {
     super("ai_provider_error", message, 502, details);
@@ -74,7 +114,7 @@ export class AIProviderError extends AppError {
  * happens after pulling a new version without running `npm run db:push`.
  */
 export const SCHEMA_OUT_OF_DATE_MESSAGE =
-  "The database is from an older version of Marginalia. Stop the app, run `npm run db:push`, and start it again.";
+  "The database is from an older version of the app. Stop it, run `npm run db:push`, and start it again.";
 
 export function isSchemaOutOfDate(e: unknown): boolean {
   const code = (e as { code?: unknown } | null)?.code;

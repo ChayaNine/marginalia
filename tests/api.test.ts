@@ -4,7 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { POST as ask } from "@/app/api/ask/route";
 import { PATCH as patchAnswer } from "@/app/api/answers/[id]/route";
 import { DELETE as deleteDocument, GET as getDocument } from "@/app/api/documents/[id]/route";
@@ -19,9 +19,6 @@ import { GET as listSets, POST as createSet } from "@/app/api/question-sets/rout
 import { POST as draftQuestion } from "@/app/api/questions/[id]/draft/route";
 import { parseCsv } from "@/lib/csv";
 import { prisma } from "@/lib/db";
-afterAll(async () => {
-  await prisma.$disconnect();
-});
 import type {
   AnswerDTO,
   ChunkDTO,
@@ -31,7 +28,14 @@ import type {
 } from "@/lib/dto";
 import type { DraftBatchResult } from "@/lib/drafting";
 import type { AnswerResult } from "@/lib/rag/answer";
+import { authedRequest, createTestUser, type TestUser } from "./helpers/auth";
 
+// Every request in this file is made as one signed-in (Pro, so no quota gets in
+// the way) user. Tenant isolation and quotas have their own tests.
+let me: TestUser;
+const Req = function (url: string, init?: RequestInit) {
+  return authedRequest(me, url, init);
+} as unknown as typeof Request;
 
 const handbook = readFileSync(
   path.resolve(__dirname, "../prisma/seed-data/aurora-housing-handbook.md"),
@@ -44,7 +48,7 @@ const faqCsv = readFileSync(
 
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 const jsonReq = (url: string, method: string, body?: unknown) =>
-  new Request(`http://test${url}`, {
+  new Req(`http://test${url}`, {
     method,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -55,17 +59,21 @@ async function upload(name: string, content: string | Uint8Array, type = "text/m
   const form = new FormData();
   form.append("file", new File([content as BlobPart], name, { type }));
   return uploadDocument(
-    new Request("http://test/api/documents", { method: "POST", body: form }),
+    new Req("http://test/api/documents", { method: "POST", body: form }),
     noCtx,
   );
 }
 
 describe("API", () => {
+  beforeAll(async () => {
+    me = await createTestUser({ plan: "PRO" });
+  });
+
   let documentId: string;
   let setId: string;
 
   it("reports health with the mock provider", async () => {
-    const res = await health(new Request("http://test/api/health"), noCtx);
+    const res = await health(new Req("http://test/api/health"), noCtx);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: true, provider: "mock" });
   });
@@ -83,7 +91,7 @@ describe("API", () => {
     expect(document.chunkCount).toBeGreaterThan(3);
     documentId = document.id;
 
-    const detail = await getDocument(new Request("http://test/x"), ctx(documentId));
+    const detail = await getDocument(new Req("http://test/x"), ctx(documentId));
     const body = (await detail.json()) as { document: DocumentDetailDTO; chunks: ChunkDTO[] };
     expect(body.chunks.length).toBe(document.chunkCount);
     expect(body.chunks[0].index).toBe(0);
@@ -103,7 +111,7 @@ describe("API", () => {
   });
 
   it("serves the original file, as plain text for text formats", async () => {
-    const res = await getFile(new Request("http://test/x"), ctx(documentId));
+    const res = await getFile(new Req("http://test/x"), ctx(documentId));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("text/plain; charset=utf-8");
     expect(res.headers.get("content-disposition")).toMatch(
@@ -111,7 +119,7 @@ describe("API", () => {
     );
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await res.text()).toBe(handbook);
-    expect((await getFile(new Request("http://test/x"), ctx("nope"))).status).toBe(404);
+    expect((await getFile(new Req("http://test/x"), ctx("nope"))).status).toBe(404);
   });
 
   it("indexes a PDF with page numbers and serves it for #page links", async () => {
@@ -121,19 +129,17 @@ describe("API", () => {
     const { document } = await res.json();
     expect(document.pageCount).toBe(2);
 
-    const body = (await (
-      await getDocument(new Request("http://test/x"), ctx(document.id))
-    ).json()) as {
+    const body = (await (await getDocument(new Req("http://test/x"), ctx(document.id))).json()) as {
       chunks: ChunkDTO[];
     };
     expect(body.chunks.every((c) => c.pageStart !== null && c.pageEnd !== null)).toBe(true);
     expect(body.chunks.at(-1)?.pageEnd).toBe(2);
 
-    const file = await getFile(new Request("http://test/x"), ctx(document.id));
+    const file = await getFile(new Req("http://test/x"), ctx(document.id));
     expect(file.headers.get("content-type")).toBe("application/pdf");
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(pdf);
 
-    await deleteDocument(new Request("http://test/x", { method: "DELETE" }), ctx(document.id));
+    await deleteDocument(new Req("http://test/x", { method: "DELETE" }), ctx(document.id));
   });
 
   it("rejects a duplicate upload with 409 and points at the original", async () => {
@@ -148,7 +154,7 @@ describe("API", () => {
     expect((await upload("image.png", "not really", "image/png")).status).toBe(415);
     expect((await upload("empty.txt", "")).status).toBe(409);
     const missing = await uploadDocument(
-      new Request("http://test/api/documents", { method: "POST", body: new FormData() }),
+      new Req("http://test/api/documents", { method: "POST", body: new FormData() }),
       noCtx,
     );
     expect(missing.status).toBe(400);
@@ -160,9 +166,7 @@ describe("API", () => {
     expect(res.status).toBe(422);
     expect((await res.json()).error.message).toMatch(/OCR/);
 
-    const list = await (
-      await listDocuments(new Request("http://test/api/documents"), noCtx)
-    ).json();
+    const list = await (await listDocuments(new Req("http://test/api/documents"), noCtx)).json();
     const failed = (list.documents as DocumentDTO[]).find((d) => d.filename === "scanned.pdf");
     expect(failed?.status).toBe("FAILED");
     expect(failed?.error).toMatch(/OCR/);
@@ -221,7 +225,7 @@ describe("API", () => {
     });
     setId = questionSet.id;
 
-    const list = await (await listSets(new Request("http://test/api/question-sets"), noCtx)).json();
+    const list = await (await listSets(new Req("http://test/api/question-sets"), noCtx)).json();
     expect(list.questionSets[0].id).toBe(setId);
   });
 
@@ -251,9 +255,9 @@ describe("API", () => {
     }
     expect(remaining).toBe(0);
 
-    const { questionSet } = (await (
-      await getSet(new Request("http://test/x"), ctx(setId))
-    ).json()) as { questionSet: QuestionSetDTO };
+    const { questionSet } = (await (await getSet(new Req("http://test/x"), ctx(setId))).json()) as {
+      questionSet: QuestionSetDTO;
+    };
     expect(questionSet.stats.pending).toBe(0);
     expect(questionSet.stats.drafted).toBe(10);
 
@@ -267,9 +271,9 @@ describe("API", () => {
   });
 
   it("supports the review workflow: edit, approve, protect, un-approve, regenerate", async () => {
-    const { questionSet } = (await (
-      await getSet(new Request("http://test/x"), ctx(setId))
-    ).json()) as { questionSet: QuestionSetDTO };
+    const { questionSet } = (await (await getSet(new Req("http://test/x"), ctx(setId))).json()) as {
+      questionSet: QuestionSetDTO;
+    };
     const q = questionSet.questions[0];
     const answerId = q.answer!.id;
 
@@ -296,10 +300,7 @@ describe("API", () => {
     expect(approved.answer.status).toBe("APPROVED");
 
     // An approved answer cannot be regenerated by accident.
-    const blocked = await draftQuestion(
-      new Request("http://test/x", { method: "POST" }),
-      ctx(q.id),
-    );
+    const blocked = await draftQuestion(new Req("http://test/x", { method: "POST" }), ctx(q.id));
     expect(blocked.status).toBe(409);
 
     // Un-approve, then regenerate: the edit is discarded and status returns to DRAFT.
@@ -308,7 +309,7 @@ describe("API", () => {
       ctx(answerId),
     );
     const regenerated = (await (
-      await draftQuestion(new Request("http://test/x", { method: "POST" }), ctx(q.id))
+      await draftQuestion(new Req("http://test/x", { method: "POST" }), ctx(q.id))
     ).json()) as { answer: AnswerDTO };
     expect(regenerated.answer.id).toBe(answerId);
     expect(regenerated.answer.finalText).toBeNull();
@@ -344,9 +345,9 @@ describe("API", () => {
   });
 
   it("exports approved answers only by default, and everything with scope=all", async () => {
-    const { questionSet } = (await (
-      await getSet(new Request("http://test/x"), ctx(setId))
-    ).json()) as { questionSet: QuestionSetDTO };
+    const { questionSet } = (await (await getSet(new Req("http://test/x"), ctx(setId))).json()) as {
+      questionSet: QuestionSetDTO;
+    };
     const [first, second] = questionSet.questions;
     await patchAnswer(
       jsonReq(`/api/answers/${first.answer!.id}`, "PATCH", { status: "APPROVED" }),
@@ -358,7 +359,7 @@ describe("API", () => {
     );
 
     const approvedRes = await exportSet(
-      new Request(`http://test/api/question-sets/${setId}/export`),
+      new Req(`http://test/api/question-sets/${setId}/export`),
       ctx(setId),
     );
     expect(approvedRes.headers.get("content-type")).toMatch(/text\/csv/);
@@ -371,21 +372,19 @@ describe("API", () => {
     expect(approvedRows[1][5]).toMatch(/Aurora Campus Housing — Resident Handbook §\d+/);
 
     const allRes = await exportSet(
-      new Request(`http://test/api/question-sets/${setId}/export?scope=all`),
+      new Req(`http://test/api/question-sets/${setId}/export?scope=all`),
       ctx(setId),
     );
     const allRows = parseCsv(await allRes.text()).rows;
     expect(allRows).toHaveLength(11);
     expect(allRows[2][3]).toBe("REJECTED");
 
-    expect((await exportSet(new Request(`http://test/x?scope=weird`), ctx(setId))).status).toBe(
-      400,
-    );
+    expect((await exportSet(new Req(`http://test/x?scope=weird`), ctx(setId))).status).toBe(400);
   });
 
   it("re-processes a document from its stored file", async () => {
     const before = await prisma.chunk.findMany({ where: { documentId }, select: { id: true } });
-    const res = await reprocess(new Request("http://test/x", { method: "POST" }), ctx(documentId));
+    const res = await reprocess(new Req("http://test/x", { method: "POST" }), ctx(documentId));
     expect(res.status).toBe(200);
     const { document } = await res.json();
     expect(document).toMatchObject({ id: documentId, status: "READY", reprocessed: true });
@@ -393,7 +392,7 @@ describe("API", () => {
     expect(after).toHaveLength(before.length);
     expect(after.some((c) => before.some((b) => b.id === c.id))).toBe(false); // new passages
     expect(
-      (await reprocess(new Request("http://test/x", { method: "POST" }), ctx("nope"))).status,
+      (await reprocess(new Req("http://test/x", { method: "POST" }), ctx("nope"))).status,
     ).toBe(404);
   });
 
@@ -404,7 +403,7 @@ describe("API", () => {
       where: { id: documentId },
       data: { pipelineVersion: 1, embeddingModel: "mock-hash-v1", summary: null },
     });
-    const list = (await (await listDocuments(new Request("http://test/x"), noCtx)).json()) as {
+    const list = (await (await listDocuments(new Req("http://test/x"), noCtx)).json()) as {
       documents: DocumentDTO[];
     };
     expect(list.documents.find((d) => d.id === documentId)).toMatchObject({
@@ -413,10 +412,7 @@ describe("API", () => {
     });
 
     // Without the file it can't be re-processed in place…
-    const refused = await reprocess(
-      new Request("http://test/x", { method: "POST" }),
-      ctx(documentId),
-    );
+    const refused = await reprocess(new Req("http://test/x", { method: "POST" }), ctx(documentId));
     expect(refused.status).toBe(409);
     expect((await refused.json()).error.message).toMatch(/Upload the same file again/);
 
@@ -425,7 +421,7 @@ describe("API", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).document).toMatchObject({ id: documentId, reprocessed: true });
     const detail = (await (
-      await getDocument(new Request("http://test/x"), ctx(documentId))
+      await getDocument(new Req("http://test/x"), ctx(documentId))
     ).json()) as {
       document: DocumentDetailDTO;
     };
@@ -439,15 +435,15 @@ describe("API", () => {
 
   it("deleting the document removes its chunks and citations but keeps answers", async () => {
     const res = await deleteDocument(
-      new Request("http://test/x", { method: "DELETE" }),
+      new Req("http://test/x", { method: "DELETE" }),
       ctx(documentId),
     );
     expect(res.status).toBe(204);
-    expect((await getDocument(new Request("http://test/x"), ctx(documentId))).status).toBe(404);
+    expect((await getDocument(new Req("http://test/x"), ctx(documentId))).status).toBe(404);
 
-    const { questionSet } = (await (
-      await getSet(new Request("http://test/x"), ctx(setId))
-    ).json()) as { questionSet: QuestionSetDTO };
+    const { questionSet } = (await (await getSet(new Req("http://test/x"), ctx(setId))).json()) as {
+      questionSet: QuestionSetDTO;
+    };
     expect(questionSet.questions.every((q) => q.answer !== null)).toBe(true);
     expect(questionSet.questions.every((q) => q.answer!.citations.length === 0)).toBe(true);
 
@@ -461,11 +457,11 @@ describe("API", () => {
 
   it("deletes the question set", async () => {
     expect(
-      (await deleteSet(new Request("http://test/x", { method: "DELETE" }), ctx(setId))).status,
+      (await deleteSet(new Req("http://test/x", { method: "DELETE" }), ctx(setId))).status,
     ).toBe(204);
-    expect((await getSet(new Request("http://test/x"), ctx(setId))).status).toBe(404);
+    expect((await getSet(new Req("http://test/x"), ctx(setId))).status).toBe(404);
     expect(
-      (await deleteSet(new Request("http://test/x", { method: "DELETE" }), ctx(setId))).status,
+      (await deleteSet(new Req("http://test/x", { method: "DELETE" }), ctx(setId))).status,
     ).toBe(404);
   });
 });

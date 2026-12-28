@@ -45,10 +45,15 @@ const chunkSelect = {
   document: { select: { title: true } },
 } as const;
 
-export function createDbRetriever(embeddingModel: string): Retriever {
+/**
+ * @param userId whose documents to search. Every request from the app passes
+ *   one; leaving it out searches the whole library (offline scripts only).
+ */
+export function createDbRetriever(embeddingModel: string, userId?: string): Retriever {
   const scope = (documentIds?: string[]) => ({
     status: "READY",
     embeddingModel,
+    ...(userId !== undefined ? { userId } : {}),
     ...(documentIds && documentIds.length > 0 ? { id: { in: documentIds } } : {}),
   });
 
@@ -90,8 +95,8 @@ export function createDbRetriever(embeddingModel: string): Retriever {
     async overview(documentIds, perDocument) {
       const out: RetrievedChunk[] = [];
       for (const documentId of documentIds) {
-        const document = await prisma.document.findUnique({
-          where: { id: documentId },
+        const document = await prisma.document.findFirst({
+          where: { id: documentId, ...(userId !== undefined ? { userId } : {}) },
           select: { title: true, summary: true },
         });
         if (!document) continue;

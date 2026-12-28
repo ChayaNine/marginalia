@@ -18,11 +18,15 @@
 
 import type {
   AIProvider,
+  ChatEvent,
+  ChatRequest,
   GenerationRequest,
   GenerationResult,
   PromptSource,
   RawCitation,
 } from "./provider";
+import { approxTokenCount } from "@/lib/rag/tokens";
+import { condenseHeuristically } from "./condense";
 import type { Confidence } from "@/lib/status";
 import { planQuestion } from "@/lib/rag/overview";
 import { normalize } from "@/lib/rag/similarity";
@@ -304,7 +308,60 @@ function overview(request: GenerationRequest): GenerationResult {
   };
 }
 
-export function createMockProvider(): AIProvider {
+/** The extractive answer as chat Markdown: bullets, bold labels and titles. */
+export function toChatMarkdown(result: GenerationResult, mode: GenerationRequest["mode"]): string {
+  if (result.insufficient) {
+    return "I couldn't find this in the selected sources. Try the words the document itself would use, or add a document that covers it.";
+  }
+  if (mode !== "overview") return result.answer;
+  return result.answer
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("• ")) return `- ${line.slice(2)}`;
+      if (line === "Key points:") return "**Key points**";
+      if (line && !/\[\d+\]/.test(line)) return `**${line}**`; // a document title
+      return line;
+    })
+    .join("\n")
+    .replace(/\n(?=- )/g, "\n")
+    .replace(/(\*\*Key points\*\*)\n/g, "$1\n\n");
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (ms <= 0 || signal?.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+
+/** Questions the sources could answer next, from their section headings. */
+export function followUpsFromSources(question: string, sources: PromptSource[]): string[] {
+  const asked = new Set(tokenize(question));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    const heading = source.heading?.split(" › ").pop()?.trim();
+    if (!heading || heading.length < 4 || heading.length > 60) continue;
+    const label = heading.replace(/^[\dIVX]+[.)]\s*|^[A-Z][.)]\s+/, "").trim();
+    const key = label.toLowerCase();
+    if (seen.has(key) || /^(abstract|introduction|references|appendix|contents)$/i.test(label))
+      continue;
+    const tokens = tokenize(label);
+    // Skip sections the question is already about (half or more of their words).
+    if (tokens.length === 0 || tokens.filter((t) => asked.has(t)).length * 2 >= tokens.length)
+      continue;
+    seen.add(key);
+    out.push(`What does it say about ${label.charAt(0).toLowerCase()}${label.slice(1)}?`);
+    if (out.length === 3) break;
+  }
+  return out;
+}
+
+export function createMockProvider(options: { streamDelayMs?: number } = {}): AIProvider {
+  const delay = options.streamDelayMs ?? Number(process.env.MOCK_STREAM_DELAY_MS ?? 0);
   return {
     name: "mock",
     embeddingModel: MOCK_EMBEDDING_MODEL,
@@ -316,7 +373,50 @@ export function createMockProvider(): AIProvider {
       return texts.map(mockEmbed);
     },
     async generate(request) {
-      return request.mode === "overview" ? overview(request) : answerQuestion(request);
+      const result = request.mode === "overview" ? overview(request) : answerQuestion(request);
+      return {
+        ...result,
+        usage: {
+          inputTokens: approxTokenCount(
+            request.question + request.sources.map((s) => s.content).join(" "),
+          ),
+          outputTokens: approxTokenCount(result.answer),
+        },
+      };
+    },
+    async *chat(
+      request: ChatRequest,
+      chatOptions: { signal?: AbortSignal } = {},
+    ): AsyncIterable<ChatEvent> {
+      // No conversation memory of its own: answer the standalone version of a follow-up.
+      const asked = { ...request, question: request.standaloneQuestion ?? request.question };
+      const result = request.mode === "overview" ? overview(asked) : answerQuestion(asked);
+      const text = toChatMarkdown(result, request.mode);
+      // Word by word, like a real model, so the streaming UI is exercised offline too.
+      const pieces = text.match(/\S+\s*|\s+/g) ?? [];
+      for (const piece of pieces) {
+        if (chatOptions.signal?.aborted) return;
+        yield { type: "text", text: piece };
+        await sleep(delay, chatOptions.signal);
+      }
+      yield {
+        type: "usage",
+        model: MOCK_CHAT_MODEL,
+        usage: {
+          inputTokens: approxTokenCount(
+            request.question +
+              request.history.map((t) => t.content).join(" ") +
+              request.sources.map((s) => s.content).join(" "),
+          ),
+          outputTokens: approxTokenCount(text),
+        },
+      };
+    },
+    async condenseQuestion(history, question) {
+      return { query: condenseHeuristically(history, question) };
+    },
+    async suggestFollowUps({ question, sources }) {
+      return { questions: followUpsFromSources(question, sources) };
     },
   };
 }

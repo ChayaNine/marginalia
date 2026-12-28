@@ -6,13 +6,14 @@
 // The retriever is injected, so this module is unit-tested with an in-memory one;
 // src/lib/rag/retrieve.ts supplies the Prisma-backed one.
 
-import type { AIProvider, GenerationMode } from "@/lib/ai/provider";
+import type { AIProvider, GenerationMode, PromptSource, TokenUsage } from "@/lib/ai/provider";
 import { ValidationError } from "@/lib/errors";
 import type { Confidence } from "@/lib/status";
 import { resolveCitations, type ResolvedCitation, type RetrievedChunk } from "./citations";
 import { namesDocument, planQuestion } from "./overview";
 
-export const MAX_QUESTION_CHARS = 2000;
+import { MAX_QUESTION_CHARS } from "@/lib/limits";
+export { MAX_QUESTION_CHARS };
 export const DEFAULT_TOP_K = 8;
 
 /**
@@ -53,6 +54,8 @@ export type AnswerResult = {
   /** Something the reader should know about how the question was handled. */
   notice: string | null;
   timings: { embedMs: number; retrieveMs: number; generateMs: number };
+  /** Tokens the model used (null when it wasn't called). */
+  usage: TokenUsage | null;
 };
 
 export type AnswerParams = {
@@ -72,11 +75,28 @@ export function cleanQuestion(raw: string): string {
   return question;
 }
 
-export async function answerQuestion(params: AnswerParams): Promise<AnswerResult> {
-  const question = cleanQuestion(params.question);
-  const { provider, retriever, documentIds } = params;
+export type Retrieval = {
+  mode: GenerationMode;
+  sources: RetrievedChunk[];
+  notice: string | null;
+  timings: { embedMs: number; retrieveMs: number };
+};
+
+/**
+ * Finds the passages for a question: a document overview for "what is this
+ * about?"-style questions, hybrid search otherwise, then the relevance gate.
+ * Shared by one-shot answers, questionnaire drafts and chat.
+ */
+export async function retrieveForQuestion(params: {
+  question: string;
+  provider: AIProvider;
+  retriever: Retriever;
+  documentIds?: string[];
+  topK?: number;
+}): Promise<Retrieval> {
+  const { question, provider, retriever, documentIds } = params;
   const k = params.topK ?? DEFAULT_TOP_K;
-  const timings = { embedMs: 0, retrieveMs: 0, generateMs: 0 };
+  const timings = { embedMs: 0, retrieveMs: 0 };
 
   let mode: GenerationMode = "answer";
   let notice: string | null = null;
@@ -90,7 +110,7 @@ export async function answerQuestion(params: AnswerParams): Promise<AnswerResult
     const inScope = await retriever.documents(documentIds);
     let targets = plan.overview ? inScope : inScope.filter((d) => namesDocument(plan, d.title));
     if (targets.length > MAX_OVERVIEW_DOCUMENTS) {
-      notice = `This is an overview of the ${MAX_OVERVIEW_DOCUMENTS} most recently added documents. Choose documents under “Search in” to summarise others.`;
+      notice = `This is an overview of the ${MAX_OVERVIEW_DOCUMENTS} most recently added documents. Choose sources to summarise others.`;
       targets = targets.slice(0, MAX_OVERVIEW_DOCUMENTS);
     }
     if (targets.length > 0) {
@@ -117,12 +137,37 @@ export async function answerQuestion(params: AnswerParams): Promise<AnswerResult
     timings.retrieveMs += performance.now() - t1;
   }
 
+  return { mode, sources, notice, timings };
+}
+
+/** Passages as the model sees them, numbered from 1. */
+export function toPromptSources(sources: RetrievedChunk[]): PromptSource[] {
+  return sources.map((chunk, i) => ({
+    index: i + 1,
+    documentTitle: chunk.documentTitle,
+    chunkIndex: chunk.chunkIndex,
+    content: chunk.content,
+    heading: chunk.heading,
+    pageStart: chunk.pageStart,
+    pageEnd: chunk.pageEnd,
+  }));
+}
+
+export const NOTHING_FOUND_ANSWER =
+  "I couldn't find anything in your documents that relates to this question. Try different wording — the words the document itself would use — or add a document that covers this topic.";
+
+export async function answerQuestion(params: AnswerParams): Promise<AnswerResult> {
+  const question = cleanQuestion(params.question);
+  const { provider } = params;
+  const retrieval = await retrieveForQuestion({ ...params, question });
+  const { mode, sources, notice } = retrieval;
+  const timings = { ...retrieval.timings, generateMs: 0 };
+
   if (sources.length === 0) {
     // Nothing worth showing the model: don't spend a call on it.
     return {
       question,
-      answer:
-        "I couldn't find anything in your documents that relates to this question. Try different wording — the words the document itself would use — or upload a document that covers this topic.",
+      answer: NOTHING_FOUND_ANSWER,
       mode,
       confidence: "low",
       insufficient: true,
@@ -131,23 +176,12 @@ export async function answerQuestion(params: AnswerParams): Promise<AnswerResult
       sources: [],
       notice,
       timings,
+      usage: null,
     };
   }
 
   const t0 = performance.now();
-  const generation = await provider.generate({
-    question,
-    mode,
-    sources: sources.map((chunk, i) => ({
-      index: i + 1,
-      documentTitle: chunk.documentTitle,
-      chunkIndex: chunk.chunkIndex,
-      content: chunk.content,
-      heading: chunk.heading,
-      pageStart: chunk.pageStart,
-      pageEnd: chunk.pageEnd,
-    })),
-  });
+  const generation = await provider.generate({ question, mode, sources: toPromptSources(sources) });
   timings.generateMs = performance.now() - t0;
 
   return {
@@ -161,5 +195,6 @@ export async function answerQuestion(params: AnswerParams): Promise<AnswerResult
     sources,
     notice,
     timings,
+    usage: generation.usage ?? null,
   };
 }

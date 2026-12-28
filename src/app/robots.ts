@@ -5,7 +5,16 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: "*",
       allow: "/",
-      disallow: "/api/",
+      disallow: [
+        "/api/",
+        "/chat",
+        "/documents",
+        "/question-sets",
+        "/account",
+        "/ask",
+        "/login",
+        "/signup",
+      ],
     },
     sitemap: "https://margidoc.com/sitemap.xml",
   };

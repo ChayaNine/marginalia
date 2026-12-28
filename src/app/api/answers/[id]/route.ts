@@ -3,6 +3,7 @@
 //   finalText = edited wording (null restores the AI draft).
 
 import { z } from "zod";
+import { requireUser } from "@/lib/auth/current";
 import { prisma } from "@/lib/db";
 import { answerWithCitationsInclude, toAnswerDTO } from "@/lib/dto";
 import { NotFoundError, ValidationError } from "@/lib/errors";
@@ -23,11 +24,12 @@ const bodySchema = z
   });
 
 export const PATCH = withErrorHandling<Context>(async (request, { params }) => {
+  const user = await requireUser(request);
   const { id } = await params;
   const body = await parseJsonBody(request, bodySchema);
 
-  const existing = await prisma.answer.findUnique({
-    where: { id },
+  const existing = await prisma.answer.findFirst({
+    where: { id, question: { questionSet: { userId: user.id } } },
     select: { id: true, draft: true },
   });
   if (!existing) throw new NotFoundError("Answer");
