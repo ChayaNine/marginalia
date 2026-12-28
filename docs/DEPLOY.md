@@ -14,7 +14,8 @@ installations; do not use the SQLite migration on Vercel.
    `prisma/postgres/002_app_roles.sql` once. Provision a strong unique password
    for `margidoc_app` and enable its LOGIN as a separate credential operation.
    Configure the Supabase transaction pooler URI (custom role plus project
-   reference, port 6543, TLS certificate validation) as a **Production-only
+   reference, port 6543, TLS certificate validation using the bundled official
+   Supabase Root 2021 CA) as a **Production-only
    Secret** named `POSTGRES_PRISMA_URL` in Vercel. Never put credentials in
    GitHub, migrations, or a `NEXT_PUBLIC_*` variable. The runtime role has data
    access only in the private application schema; it cannot read unowned

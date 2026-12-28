@@ -5,6 +5,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
 import { PrismaClient as PostgresClient } from "@/generated/prisma-pg/client";
 import { getEnv } from "@/lib/env";
+import { postgresTlsOptions } from "@/lib/postgres-tls";
 
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 
@@ -16,7 +17,7 @@ function createClient(): PrismaClient {
     // A small pool per function instance is appropriate for Supavisor transaction
     // pooling. The pg adapter uses unnamed queries (no cached prepared statements).
     const adapter = new PrismaPg(
-      { connectionString: url, max: 2, connectionTimeoutMillis: 15_000, idleTimeoutMillis: 10_000 },
+      { ...postgresTlsOptions(url), max: 2, connectionTimeoutMillis: 15_000, idleTimeoutMillis: 10_000 },
       { schema: "margidoc" },
     );
     // Both generated clients share the same models and public API; the managed
