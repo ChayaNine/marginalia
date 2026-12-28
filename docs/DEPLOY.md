@@ -10,11 +10,20 @@ installations; do not use the SQLite migration on Vercel.
    `prisma/postgres/001_initial.sql` once. It creates the server-only
    `margidoc` schema, foreign keys, indexes and row-level security. It does
    not expose application tables to Supabase's public REST API.
-2. Connect the project using the Vercel/Supabase integration (server-side
-   `POSTGRES_PRISMA_URL` or `POSTGRES_URL`, preferably transaction pooler).
-   A direct `DATABASE_URL` may also be provided. Never put the credentials in
-   GitHub or a `NEXT_PUBLIC_*` variable. Use an isolated database for previews
-   if you allow authenticated preview testing.
+2. Prefer the least-privilege manual connection: apply
+   `prisma/postgres/002_app_roles.sql` once. Provision a strong unique password
+   for `margidoc_app` and enable its LOGIN as a separate credential operation.
+   Configure the Supabase transaction pooler URI (custom role plus project
+   reference, port 6543, TLS certificate validation) as a **Production-only
+   Secret** named `POSTGRES_PRISMA_URL` in Vercel. Never put credentials in
+   GitHub, migrations, or a `NEXT_PUBLIC_*` variable. The runtime role has data
+   access only in the private application schema; it cannot read unowned
+   legacy documents. For a health-only review build, provision a separate
+   password and LOGIN for `margidoc_preview` and scope its URI to the review
+   branch only. It cannot read existing records or write data. Use an isolated
+   database for authenticated preview testing.
+   Alternatively, connect via the official Vercel/Supabase integration if
+   access to the corresponding organization is authorized.
 3. Deploy the reviewed Git branch. `npm ci` generates both Prisma clients.
    Vercel refuses a local SQLite URL; server functions share durable Postgres.
 4. Verify `/api/health`, signup/login, demo, private document upload, and
